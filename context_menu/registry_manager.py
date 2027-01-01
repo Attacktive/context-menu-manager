@@ -1,5 +1,6 @@
 """Registry scanning, mutation, disabling, backup, and restore manager."""
 
+import base64
 import contextlib
 import ctypes
 import datetime
@@ -607,35 +608,38 @@ class RegistryManager:
 				'exported_at': datetime.datetime.now(datetime.timezone.utc).isoformat()
 			}
 
+			serialized = json.dumps(payload, indent=2)
 			with open(filepath, 'w', encoding='utf-8') as f:
-				json.dump(payload, f, indent=2)
+				f.write(serialized)
 
 			return True, filepath
-		except OSError as e:
+		except (OSError, TypeError) as e:
 			return False, f'Backup error: {e}'
+
+	@staticmethod
+	def _serialize_registry_value(value: Any, value_type: int) -> dict[str, Any]:
+		if isinstance(value, (bytes, bytearray)):
+			return {
+				'data': base64.b64encode(value).decode('ascii'),
+				'type': value_type,
+				'encoding': 'base64'
+			}
+
+		return {'data': value, 'type': value_type}
 
 	def _dump_key_recursive(self, root_hkey: int, key_path: str) -> dict[str, Any]:
 		data: dict[str, Any] = {'values': {}, 'subkeys': {}}
-		try:
-			with winreg.OpenKey(root_hkey, key_path, 0, winreg.KEY_READ) as key:
-				num_subkeys, num_values, _ = winreg.QueryInfoKey(key)
+		with winreg.OpenKey(root_hkey, key_path, 0, winreg.KEY_READ) as key:
+			num_subkeys, num_values, _ = winreg.QueryInfoKey(key)
 
-				for i in range(num_values):
-					try:
-						v_name, v_data, v_type = winreg.EnumValue(key, i)
-						data['values'][v_name] = {'data': v_data, 'type': v_type}
-					except OSError:
-						pass
+			for i in range(num_values):
+				v_name, v_data, v_type = winreg.EnumValue(key, i)
+				data['values'][v_name] = self._serialize_registry_value(v_data, v_type)
 
-				for i in range(num_subkeys):
-					try:
-						subkey_name = winreg.EnumKey(key, i)
-						sub_path = f'{key_path}\\{subkey_name}'
-						data['subkeys'][subkey_name] = self._dump_key_recursive(root_hkey, sub_path)
-					except OSError:
-						pass
-		except OSError:
-			pass
+			for i in range(num_subkeys):
+				subkey_name = winreg.EnumKey(key, i)
+				sub_path = f'{key_path}\\{subkey_name}'
+				data['subkeys'][subkey_name] = self._dump_key_recursive(root_hkey, sub_path)
 
 		return data
 
